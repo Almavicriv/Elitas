@@ -539,28 +539,6 @@
     }
   }
 
-  function drawPatternDecor(svg, points) {
-    // תוויות הצלעות, בתוך המלבן
-    var idx = 0;
-    var cx = (BOARD_LEFT + BOARD_RIGHT) / 2;
-    var cy = (BOARD_TOP + BOARD_BOTTOM) / 2;
-    PATTERN_LEGS.forEach(function (leg) {
-      var a = points[idx];
-      var b = points[idx + leg.segs];
-      idx += leg.segs;
-      var mx = (a.x + b.x) / 2;
-      var my = (a.y + b.y) / 2;
-      var extra = null;
-      if (leg.dx === 0) {
-        mx += mx < cx ? 26 : -26;
-        extra = { transform: "rotate(-90 " + mx.toFixed(1) + " " + my.toFixed(1) + ")" };
-      } else {
-        my += my < cy ? 26 : -24;
-      }
-      svg.appendChild(svgText(mx, my + 3.5, leg.name, "board-leg-label", extra));
-    });
-  }
-
   function groupOffsets(positions) {
     var byPos = {};
     positions.forEach(function (pos, idx) {
@@ -594,7 +572,6 @@
     var fullD = pointsToPath(points);
 
     drawRunway(svg, points);
-    drawPatternDecor(svg, points);
 
     svg.appendChild(svgEl("path", { d: fullD, class: "board-path-bg" }));
     svg.appendChild(svgEl("path", { d: fullD, class: "board-path" }));
@@ -628,12 +605,6 @@
       svg.appendChild(svgEl("circle", { cx: p.x, cy: p.y, r: BOARD_STEP_R, class: cls }));
       svg.appendChild(svgText(p.x, p.y + 3.3, String(i), "board-step-num"));
     }
-
-    // המראה ונחיתה — מתחת למסלול
-    var start = points[0];
-    svg.appendChild(svgText(start.x, start.y + 30, "המראה", "board-marker-label"));
-    var finish = points[BOARD_STEPS];
-    svg.appendChild(svgText(finish.x, finish.y + 30, "נחיתה", "board-marker-label"));
 
     // מטוסי הקבוצות
     var targets = g.teams.map(function (team) {
