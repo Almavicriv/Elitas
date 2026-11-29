@@ -1044,7 +1044,7 @@ body.on-splash .app-header {
 }
 
 .splash-credit {
-  font-size: 1.05rem;
+  font-size: 0.85rem;
   color: #3f6c92;
   opacity: 0.5;
   text-align: center;
@@ -1068,13 +1068,6 @@ body.on-splash .app-header {
 
 .splash-emblem-left {
   left: 16px;
-}
-
-.splash-emblem-team {
-  top: 26px;
-  left: 100px;
-  width: 56px;
-  height: 56px;
 }
 
 /* ===================== Small screens ===================== */
