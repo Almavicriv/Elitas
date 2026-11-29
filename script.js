@@ -1134,6 +1134,9 @@
     $("contact-close-x").addEventListener("click", function () {
       closeModal("modal-contact");
     });
+    $("modal-contact").addEventListener("click", function (e) {
+      if (e.target === e.currentTarget) closeModal("modal-contact");
+    });
 
     $("splash-continue-btn").addEventListener("click", leaveSplash);
   }
