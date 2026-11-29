@@ -11,18 +11,38 @@
     "הבקרים האלופים",
     "סיירת המילים",
   ];
-  var DEFAULT_STEPS = { 2: 40, 3: 35, 4: 30 };
-  var STORAGE_KEY = "elitas_game_state_v3";
+  var BOARD_STEPS = 30; // הלוח תמיד בן 30 צעדים
+  var STORAGE_KEY = "elitas_game_state_v4";
   var CARD_SIZE = 5;
   var UI_LOCK_MS = 220;
   var SVG_NS = "http://www.w3.org/2000/svg";
-  var SPIRAL_CX = 160;
-  var SPIRAL_CY = 160;
-  var SPIRAL_R_MAX = 145;
-  var SPIRAL_R_MIN = 22;
-  var SPIRAL_STEPS_PER_TURN = 9;
-  var SPECIAL_SQUARE_GAP_MIN = 4;
-  var SPECIAL_SQUARE_GAP_SPAN = 2; // gap is MIN..MIN+SPAN-1 (4 or 5)
+
+  // ===================== Landing-pattern board geometry =====================
+  // הלוח בנוי כהקפת נחיתה מלבנית לרוחב: המראה ימינה לאורך המסלול (צלע מול הרוח),
+  // צלע צולבת למעלה, צלע עם הרוח שמאלה, צלע בסיס למטה ופיינל — ונחיתה במשבצת 30.
+  var BOARD_STEP_GAP = 34;
+  var BOARD_LEFT = 40;
+  var BOARD_TOP = 30;
+  var BOARD_STEP_R = 11;
+  var PATTERN_LEGS = [
+    { name: "צלע מול הרוח", segs: 5, dx: 1, dy: 0 },
+    { name: "צלע צולבת", segs: 6, dx: 0, dy: -1 },
+    { name: "צלע עם הרוח", segs: 10, dx: -1, dy: 0 },
+    { name: "צלע בסיס", segs: 6, dx: 0, dy: 1 },
+    { name: "פיינל", segs: 3, dx: 1, dy: 0 },
+  ]; // 5 + 6 + 10 + 6 + 3 = 30 צעדים
+  var BOARD_BOTTOM = BOARD_TOP + 6 * BOARD_STEP_GAP;
+  var BOARD_RIGHT = BOARD_LEFT + 10 * BOARD_STEP_GAP;
+  // צורת המטוס (מבט מלמעלה, החרטום פונה ימינה) — זהה למטוסים המעופפים ב-index.html
+  var PLANE_PATH = "M12,0 C12,-1.5 10.5,-2.2 8.5,-2.2 L3,-2.2 L-2,-11 L-5,-11 L-2.5,-2.2 L-8,-2.2 L-10.5,-6.5 L-12.5,-6.5 L-11.5,0 L-12.5,6.5 L-10.5,6.5 L-8,2.2 L-2.5,2.2 L-5,11 L-2,11 L3,2.2 L8.5,2.2 C10.5,2.2 12,1.5 12,0 Z";
+  var PLANE_SCALE = 0.82;
+  var PLANE_STEP_MS = 200;
+  var PLANE_OFFSETS = [
+    [[0, 0]],
+    [[-6, -6], [6, 6]],
+    [[-7, -7], [7, -7], [0, 7]],
+    [[-7, -7], [7, -7], [-7, 7], [7, 7]],
+  ];
 
   // ===================== State =====================
   var shuffledDefaultNames = shuffle(DEFAULT_TEAM_NAMES);
@@ -33,8 +53,6 @@
       numTeams: 2,
       teamNames: shuffledDefaultNames.slice(0, 2),
       timerDuration: 60,
-      winSteps: DEFAULT_STEPS[2],
-      stepsManuallyEdited: false,
     },
     game: null,
   };
@@ -42,8 +60,9 @@
   var timerIntervalId = null;
   var countdownTimeoutIds = [];
   var uiLocked = false;
+  var displayedPositions = null; // המיקומים שהוצגו לאחרונה על הלוח — לאנימציית תנועת המטוסים
+  var boardAnimFrame = null;
   var pendingStartAfterHelp = false;
-  var pendingBonusOriginTeam = null;
   var audioCtx = null;
 
   // ===================== Voice-over sound files =====================
@@ -257,8 +276,6 @@
       btn.classList.toggle("selected", Number(btn.dataset.value) === s.timerDuration);
     });
 
-    $("win-steps-input").value = s.winSteps;
-
     renderTeamNamesList();
   }
 
@@ -291,9 +308,6 @@
       names.push(s.teamNames[i] || shuffledDefaultNames[i]);
     }
     s.teamNames = names;
-    if (!s.stepsManuallyEdited) {
-      s.winSteps = DEFAULT_STEPS[n];
-    }
     renderSettings();
     saveState();
   }
@@ -302,25 +316,6 @@
     state.settings.timerDuration = sec;
     renderSettings();
     saveState();
-  }
-
-  function setWinSteps(val) {
-    val = clamp(Math.round(val) || 20, 20, 50);
-    state.settings.winSteps = val;
-    state.settings.stepsManuallyEdited = true;
-    $("win-steps-input").value = val;
-    saveState();
-  }
-
-  // ===================== Special squares =====================
-  function generateSpecialSquares(winSteps) {
-    var squares = [];
-    var pos = SPECIAL_SQUARE_GAP_MIN + Math.floor(Math.random() * SPECIAL_SQUARE_GAP_SPAN);
-    while (pos < winSteps) {
-      squares.push(pos);
-      pos += SPECIAL_SQUARE_GAP_MIN + Math.floor(Math.random() * SPECIAL_SQUARE_GAP_SPAN);
-    }
-    return squares;
   }
 
   // ===================== Game init =====================
@@ -335,17 +330,15 @@
       });
     }
 
+    displayedPositions = null;
     state.game = {
       teams: teams,
-      winSteps: s.winSteps,
       timerDuration: s.timerDuration,
       deck: buildDeck(shuffle(WORDS)),
       usedWords: [],
       currentCard: null,
       currentWordIndex: 0,
-      specialSquares: generateSpecialSquares(s.winSteps),
       round: null,
-      bonusRound: null,
     };
 
     saveState();
@@ -386,123 +379,209 @@
     }
   }
 
-  // ===================== Spiral board geometry =====================
-  function computeSpiralPoints(numSteps) {
-    var angleStep = (2 * Math.PI) / SPIRAL_STEPS_PER_TURN;
-    var points = [];
-    for (var i = 0; i <= numSteps; i++) {
-      var t = i / numSteps;
-      var r = SPIRAL_R_MAX - (SPIRAL_R_MAX - SPIRAL_R_MIN) * t;
-      var theta = i * angleStep - Math.PI / 2;
-      points.push({
-        x: SPIRAL_CX + r * Math.cos(theta),
-        y: SPIRAL_CY + r * Math.sin(theta),
-      });
-    }
+  // ===================== Landing-pattern board =====================
+  // מחזיר 31 נקודות: נקודה 0 היא עמדת ההמראה על המסלול, 1–30 הן משבצות הלוח.
+  function computePatternPoints() {
+    var finalSegs = PATTERN_LEGS[PATTERN_LEGS.length - 1].segs;
+    var p = { x: BOARD_LEFT + (finalSegs + 2) * BOARD_STEP_GAP, y: BOARD_BOTTOM };
+    var points = [p];
+    PATTERN_LEGS.forEach(function (leg) {
+      for (var i = 0; i < leg.segs; i++) {
+        p = { x: p.x + leg.dx * BOARD_STEP_GAP, y: p.y + leg.dy * BOARD_STEP_GAP };
+        points.push(p);
+      }
+    });
     return points;
+  }
+
+  // כיוון החרטום של המטוס בכל משבצת: לפי הצלע שבה היא נמצאת.
+  // בצלע הבסיס (שיורדת על הלוח) המטוס נשאר אופקי, כדי שלא ייראה כאילו הוא צולל.
+  function headingAt(pos) {
+    var acc = 0;
+    var leg = PATTERN_LEGS[0];
+    for (var i = 0; i < PATTERN_LEGS.length; i++) {
+      leg = PATTERN_LEGS[i];
+      acc += leg.segs;
+      if (pos <= acc) break;
+    }
+    if (leg.dy < 0) return "rotate(-90)";
+    if (leg.dx < 0 || leg.dy > 0) return "scale(-1,1)";
+    return "";
+  }
+
+  function pointsToPath(points) {
+    return (
+      "M " +
+      points
+        .map(function (p) {
+          return p.x.toFixed(1) + "," + p.y.toFixed(1);
+        })
+        .join(" L ")
+    );
+  }
+
+  function svgText(x, y, text, cls, extra) {
+    var attrs = { x: x.toFixed(1), y: y.toFixed(1), class: cls, "text-anchor": "middle" };
+    var more = extra || {};
+    for (var k in more) {
+      if (Object.prototype.hasOwnProperty.call(more, k)) attrs[k] = more[k];
+    }
+    var el = svgEl("text", attrs);
+    el.textContent = text;
+    return el;
+  }
+
+  // אייקון מטוס קטן בצבע הקבוצה, לשימוש ברשימות (HTML)
+  function planeIcon(color) {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "-13 -12 26 24");
+    svg.setAttribute("class", "team-plane-icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.appendChild(svgEl("path", { d: PLANE_PATH, fill: color }));
+    return svg;
+  }
+
+  function drawRunway(svg, points) {
+    var y = BOARD_BOTTOM;
+    var left = points[BOARD_STEPS].x - 24;
+    var right = points[2].x + 26;
+    svg.appendChild(
+      svgEl("rect", { x: left, y: y - 14, width: right - left, height: 28, rx: 4, class: "board-runway" })
+    );
+    svg.appendChild(
+      svgEl("line", { x1: left + 14, y1: y, x2: right - 6, y2: y, class: "board-runway-centerline" })
+    );
+    // סימוני סף המסלול (בצד הנחיתה)
+    for (var i = -2; i <= 2; i++) {
+      if (i === 0) continue;
+      svg.appendChild(
+        svgEl("rect", { x: left + 3, y: y + i * 5 - 1.5, width: 7, height: 3, class: "board-runway-mark" })
+      );
+    }
+  }
+
+  function drawPatternDecor(svg, points) {
+    // תוויות הצלעות, בתוך המלבן
+    var idx = 0;
+    var cx = (BOARD_LEFT + BOARD_RIGHT) / 2;
+    var cy = (BOARD_TOP + BOARD_BOTTOM) / 2;
+    PATTERN_LEGS.forEach(function (leg) {
+      var a = points[idx];
+      var b = points[idx + leg.segs];
+      idx += leg.segs;
+      var mx = (a.x + b.x) / 2;
+      var my = (a.y + b.y) / 2;
+      var extra = null;
+      if (leg.dx === 0) {
+        mx += mx < cx ? 26 : -26;
+        extra = { transform: "rotate(-90 " + mx.toFixed(1) + " " + my.toFixed(1) + ")" };
+      } else {
+        my += my < cy ? 26 : -24;
+      }
+      svg.appendChild(svgText(mx, my + 3.5, leg.name, "board-leg-label", extra));
+    });
+  }
+
+  function groupOffsets(positions) {
+    var byPos = {};
+    positions.forEach(function (pos, idx) {
+      (byPos[pos] = byPos[pos] || []).push(idx);
+    });
+    var offsets = [];
+    Object.keys(byPos).forEach(function (pos) {
+      var group = byPos[pos];
+      group.forEach(function (teamIdx, k) {
+        offsets[teamIdx] = PLANE_OFFSETS[group.length - 1][k];
+      });
+    });
+    return offsets;
+  }
+
+  function placePlane(plane, x, y, heading) {
+    plane.setAttribute(
+      "transform",
+      "translate(" + x.toFixed(1) + " " + y.toFixed(1) + ") scale(" + PLANE_SCALE + ") " + heading
+    );
   }
 
   // ===================== Board screen =====================
   function renderBoard() {
     var g = state.game;
     var svg = $("board-track");
+    if (boardAnimFrame) clearTimeout(boardAnimFrame);
+    boardAnimFrame = null;
     svg.innerHTML = "";
-    var points = computeSpiralPoints(g.winSteps);
+    var points = computePatternPoints();
+    var fullD = pointsToPath(points);
 
-    var fullD =
-      "M " +
-      points
-        .map(function (p) {
-          return p.x.toFixed(1) + "," + p.y.toFixed(1);
-        })
-        .join(" L ");
+    drawRunway(svg, points);
+    drawPatternDecor(svg, points);
 
-    svg.appendChild(svgEl("path", { d: fullD, class: "spiral-path-bg" }));
-    svg.appendChild(svgEl("path", { d: fullD, class: "spiral-path" }));
+    svg.appendChild(svgEl("path", { d: fullD, class: "board-path-bg" }));
+    svg.appendChild(svgEl("path", { d: fullD, class: "board-path" }));
 
-    // Per-team progress trail: a colored line from the start to each team's current spot.
+    // מסלול ההתקדמות של כל קבוצה
     g.teams.forEach(function (team) {
-      var pos = clamp(team.position, 0, g.winSteps);
+      var pos = clamp(team.position, 0, BOARD_STEPS);
       if (pos === 0) return;
-      var trailPoints = points.slice(0, pos + 1);
-      var trailD =
-        "M " +
-        trailPoints
-          .map(function (p) {
-            return p.x.toFixed(1) + "," + p.y.toFixed(1);
-          })
-          .join(" L ");
       svg.appendChild(
-        svgEl("path", { d: trailD, class: "spiral-progress-trail", stroke: team.color, opacity: "0.55" })
+        svgEl("path", {
+          d: pointsToPath(points.slice(0, pos + 1)),
+          class: "board-progress-trail",
+          stroke: team.color,
+          opacity: "0.55",
+        })
       );
     });
 
-    // Special "bonus" squares.
-    g.specialSquares.forEach(function (idx) {
-      var p = points[idx];
-      var icon = svgEl("text", {
-        x: p.x.toFixed(1),
-        y: (p.y + 5).toFixed(1),
-        class: "spiral-special-icon",
-        "text-anchor": "middle",
-      });
-      icon.textContent = "⚠️";
-      svg.appendChild(icon);
+    // 30 משבצות ממוספרות; משבצות הפנייה בין הצלעות מודגשות
+    var turnSteps = {};
+    var acc = 0;
+    PATTERN_LEGS.forEach(function (leg) {
+      acc += leg.segs;
+      turnSteps[acc] = true;
     });
+    for (var i = 1; i <= BOARD_STEPS; i++) {
+      var p = points[i];
+      var cls = "board-step";
+      if (i === BOARD_STEPS) cls += " board-step-finish";
+      else if (turnSteps[i]) cls += " board-step-turn";
+      svg.appendChild(svgEl("circle", { cx: p.x, cy: p.y, r: BOARD_STEP_R, class: cls }));
+      svg.appendChild(svgText(p.x, p.y + 3.3, String(i), "board-step-num"));
+    }
 
-    var startIcon = svgEl("text", {
-      x: points[0].x.toFixed(1),
-      y: (points[0].y - 12).toFixed(1),
-      class: "spiral-start-icon",
-      "text-anchor": "middle",
+    // המראה ונחיתה — מתחת למסלול
+    var start = points[0];
+    svg.appendChild(svgText(start.x, start.y + 30, "המראה", "board-marker-label"));
+    var finish = points[BOARD_STEPS];
+    svg.appendChild(svgText(finish.x, finish.y + 30, "נחיתה", "board-marker-label"));
+
+    // מטוסי הקבוצות
+    var targets = g.teams.map(function (team) {
+      return clamp(team.position, 0, BOARD_STEPS);
     });
-    startIcon.textContent = "✈";
-    svg.appendChild(startIcon);
-
-    var last = points[points.length - 1];
-    var finishIcon = svgEl("text", {
-      x: last.x.toFixed(1),
-      y: (last.y + 5).toFixed(1),
-      class: "spiral-finish-icon",
-      "text-anchor": "middle",
-    });
-    finishIcon.textContent = "🏁";
-    svg.appendChild(finishIcon);
-
-    // Pawns mark only each team's current (last) space.
-    g.teams.forEach(function (team, idx) {
-      var p = points[clamp(team.position, 0, g.winSteps)];
-      var circle = svgEl("circle", {
-        cx: p.x.toFixed(1),
-        cy: p.y.toFixed(1),
-        r: 10,
-        class: "track-pawn",
-        fill: team.color,
-      });
-      var label = svgEl("text", {
-        x: p.x.toFixed(1),
-        y: (p.y + 3.2).toFixed(1),
-        class: "track-pawn-label",
-        "text-anchor": "middle",
-      });
-      label.textContent = String(idx + 1);
+    var origins =
+      displayedPositions && displayedPositions.length === targets.length ? displayedPositions : targets;
+    var fromOffsets = groupOffsets(origins);
+    var toOffsets = groupOffsets(targets);
+    var planes = g.teams.map(function (team, idx) {
+      var plane = svgEl("g", { class: "track-plane" });
+      plane.appendChild(svgEl("path", { d: PLANE_PATH, fill: team.color }));
       var title = svgEl("title", {});
-      title.textContent = team.name;
-      circle.appendChild(title);
-      svg.appendChild(circle);
-      svg.appendChild(label);
+      title.textContent = team.name + " — משבצת " + team.position;
+      plane.appendChild(title);
+      svg.appendChild(plane);
+      return plane;
     });
+    displayedPositions = targets.slice();
+    animatePlanes(planes, points, origins, targets, fromOffsets, toOffsets);
 
     var list = $("board-teams-list");
     list.innerHTML = "";
     g.teams.forEach(function (team, idx) {
       var row = document.createElement("div");
       row.className = "board-team-row";
-
-      var dot = document.createElement("div");
-      dot.className = "board-team-dot";
-      dot.style.background = team.color;
-      row.appendChild(dot);
+      row.appendChild(planeIcon(team.color));
 
       var nameSpan = document.createElement("div");
       nameSpan.className = "board-team-name-editable";
@@ -514,11 +593,60 @@
 
       var posSpan = document.createElement("div");
       posSpan.className = "board-team-pos";
-      posSpan.textContent = team.position + " / " + g.winSteps;
+      posSpan.dir = "ltr";
+      posSpan.textContent = team.position + " / " + BOARD_STEPS;
       row.appendChild(posSpan);
 
       list.appendChild(row);
     });
+  }
+
+  // המטוסים "טסים" משבצת אחר משבצת מהמיקום הקודם שהוצג למיקום הנוכחי.
+  function animatePlanes(planes, points, origins, targets, fromOffsets, toOffsets) {
+    var reduceMotion =
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var maxSteps = 0;
+    targets.forEach(function (t, i) {
+      maxSteps = Math.max(maxSteps, Math.abs(t - origins[i]));
+    });
+
+    function frame(progressSteps) {
+      planes.forEach(function (plane, i) {
+        var from = origins[i];
+        var to = targets[i];
+        var dist = Math.abs(to - from);
+        var dir = to >= from ? 1 : -1;
+        var travelled = Math.min(progressSteps, dist);
+        var whole = Math.floor(travelled);
+        var frac = travelled - whole;
+        var a = from + dir * whole;
+        var b = Math.min(BOARD_STEPS, Math.max(0, a + (frac > 0 ? dir : 0)));
+        var pa = points[a];
+        var pb = points[b];
+        var t = dist === 0 ? 1 : travelled / dist;
+        var ox = fromOffsets[i][0] + (toOffsets[i][0] - fromOffsets[i][0]) * t;
+        var oy = fromOffsets[i][1] + (toOffsets[i][1] - fromOffsets[i][1]) * t;
+        var x = pa.x + (pb.x - pa.x) * frac + ox;
+        var y = pa.y + (pb.y - pa.y) * frac + oy;
+        placePlane(plane, x, y, headingAt(frac > 0 ? Math.max(a, b) : a));
+      });
+    }
+
+    if (maxSteps === 0 || reduceMotion) {
+      frame(maxSteps);
+      return;
+    }
+    // תזמון מבוסס setTimeout (ולא requestAnimationFrame) כדי שהמטוס תמיד יגיע ליעדו,
+    // גם אם הלשונית ברקע.
+    frame(0);
+    var startTime = Date.now();
+    var total = maxSteps * PLANE_STEP_MS;
+    function tick() {
+      var elapsed = Math.min(total, Date.now() - startTime);
+      frame(elapsed / PLANE_STEP_MS);
+      boardAnimFrame = elapsed < total ? setTimeout(tick, 16) : null;
+    }
+    boardAnimFrame = setTimeout(tick, 16);
   }
 
   function startEditTeamName(row, idx, nameSpan) {
@@ -582,6 +710,7 @@
     stopVoiceSound("takeoffCountdown");
     timerIntervalId = null;
     state.game = null;
+    displayedPositions = null;
     renderSettings();
     showScreen("settings");
   }
@@ -589,27 +718,20 @@
   // ===================== Round flow =====================
   function beginRound(teamIndex) {
     var g = state.game;
-    var startPos = g.teams[teamIndex].position;
-    if (g.specialSquares.indexOf(startPos) !== -1) {
-      pendingBonusOriginTeam = teamIndex;
-      g.round = null;
-    } else {
-      pendingBonusOriginTeam = null;
-      g.round = {
-        teamIndex: teamIndex,
-        correct: 0,
-        skipped: 0,
-        startPosition: startPos,
-      };
-    }
+    g.round = {
+      teamIndex: teamIndex,
+      correct: 0,
+      skipped: 0,
+      startPosition: g.teams[teamIndex].position,
+    };
     saveState();
-    startCountdown(teamIndex, pendingBonusOriginTeam !== null);
+    startCountdown(teamIndex);
   }
 
-  function startCountdown(teamIndex, isBonus) {
+  function startCountdown(teamIndex) {
     var g = state.game;
     var team = g.teams[teamIndex];
-    $("countdown-team-name").textContent = isBonus ? "⚠️ נחיתה על מלכודת — סיבוב פתוח לכולם!" : team.name;
+    $("countdown-team-name").textContent = team.name;
     $("countdown-number").textContent = "";
     showScreen("countdown");
 
@@ -626,15 +748,11 @@
       );
     });
 
-    // בסיום ההקלטה עוברים למשחק (או לסיבוב הבונוס).
+    // בסיום ההקלטה עוברים למשחק.
     countdownTimeoutIds.push(
       setTimeout(function () {
         countdownTimeoutIds = [];
-        if (isBonus) {
-          startBonusRound();
-        } else {
-          startCardGame();
-        }
+        startCardGame();
       }, TAKEOFF_TOTAL_DURATION_MS)
     );
   }
@@ -650,41 +768,9 @@
 
   function renderCardGame() {
     var g = state.game;
-    var bonus = !!g.bonusRound;
-
     $("active-word").textContent = g.currentCard[g.currentWordIndex];
-
-    $("cardgame-top-normal").classList.toggle("hidden", bonus);
-    $("bonus-banner").classList.toggle("hidden", !bonus);
-    $("normal-actions").classList.toggle("hidden", bonus);
-    $("bonus-actions").classList.toggle("hidden", !bonus);
-    if (bonus) $("steal-btn").classList.add("hidden");
-
-    if (bonus) {
-      renderBonusButtons();
-    } else {
-      $("stat-correct").textContent = "✔ " + g.round.correct;
-      $("stat-skipped").textContent = "⤼ " + g.round.skipped;
-      var net = g.round.correct - g.round.skipped;
-      $("stat-net").textContent = (net > 0 ? "+" : "") + net;
-    }
-  }
-
-  function renderBonusButtons() {
-    var g = state.game;
-    var wrap = $("bonus-team-buttons");
-    wrap.innerHTML = "";
-    g.teams.forEach(function (team, idx) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bonus-team-btn";
-      btn.style.background = team.color;
-      btn.textContent = team.name;
-      btn.addEventListener("click", function () {
-        onBonusPick(idx);
-      });
-      wrap.appendChild(btn);
-    });
+    $("stat-correct").textContent = "✓ " + g.round.correct;
+    $("stat-skipped").textContent = "✕ " + g.round.skipped;
   }
 
   function setCardButtonsEnabled(enabled) {
@@ -800,10 +886,10 @@
     g.usedWords.push(word);
 
     var team = g.teams[teamIndex];
-    team.position = clamp(team.position + 1, 0, g.winSteps);
+    team.position = clamp(team.position + 1, 0, BOARD_STEPS);
     saveState();
 
-    if (team.position >= g.winSteps) {
+    if (team.position >= BOARD_STEPS) {
       finishActiveWordAfterSteal();
       showVictory(teamIndex);
       return;
@@ -832,140 +918,58 @@
     goToSummary();
   }
 
-  // ===================== Bonus round flow (special squares) =====================
-  function startBonusRound() {
-    var g = state.game;
-    ensureCurrentCard();
-    g.bonusRound = {
-      originTeamIndex: pendingBonusOriginTeam,
-      gains: g.teams.map(function () {
-        return 0;
-      }),
-      wordsResolved: 0,
-      totalWords: g.currentCard.length,
-    };
-    pendingBonusOriginTeam = null;
-    renderCardGame();
-    showScreen("cardgame");
-    saveState();
-  }
-
-  function onBonusPick(teamIndex) {
-    withUiLock(function () {
-      resolveBonusWord(teamIndex);
-    });
-  }
-
-  function onBonusSkip() {
-    withUiLock(function () {
-      resolveBonusWord(null);
-    });
-  }
-
-  function resolveBonusWord(teamIndex) {
-    var g = state.game;
-    var br = g.bonusRound;
-    if (!br) return;
-    if (teamIndex !== null) {
-      playSuccessSound();
-    } else {
-      playSkipSound();
-    }
-    var word = g.currentCard[g.currentWordIndex];
-    g.usedWords.push(word);
-
-    if (teamIndex !== null) {
-      var team = g.teams[teamIndex];
-      team.position = clamp(team.position + 1, 0, g.winSteps);
-      br.gains[teamIndex]++;
-      if (team.position >= g.winSteps) {
-        g.bonusRound = null;
-        saveState();
-        showVictory(teamIndex);
-        return;
-      }
-    }
-
-    br.wordsResolved++;
-    g.currentWordIndex++;
-    if (g.currentWordIndex >= g.currentCard.length) {
-      loadNextCard();
-    }
-    saveState();
-
-    if (br.wordsResolved >= br.totalWords) {
-      goToBonusSummary();
-    } else {
-      renderCardGame();
-    }
-  }
-
-  function goToBonusSummary() {
-    var g = state.game;
-    var br = g.bonusRound;
-    var list = $("bonus-summary-list");
-    list.innerHTML = "";
-    var anyGain = false;
-    g.teams.forEach(function (team, idx) {
-      var gain = br.gains[idx];
-      if (gain <= 0) return;
-      anyGain = true;
-      var row = document.createElement("div");
-      row.className = "bonus-summary-row";
-      var nameSpan = document.createElement("span");
-      nameSpan.textContent = team.name;
-      var gainSpan = document.createElement("span");
-      gainSpan.className = "bonus-summary-gain";
-      gainSpan.textContent = "+" + gain;
-      row.appendChild(nameSpan);
-      row.appendChild(gainSpan);
-      list.appendChild(row);
-    });
-    if (!anyGain) {
-      var empty = document.createElement("div");
-      empty.className = "bonus-summary-row";
-      empty.textContent = "אף אחת מהקבוצות לא ניחשה במחזור המיוחד הזה.";
-      list.appendChild(empty);
-    }
-    showScreen("bonus-summary");
-    saveState();
-  }
-
-  function onBonusSummaryContinue() {
-    state.game.bonusRound = null;
-    saveState();
-    goToBoard();
-  }
-
   // ===================== Round summary =====================
+  // הסיכום מחושב אוטומטית מנתוני הסיבוב ומוצג לקריאה בלבד.
+  function computeRoundEndPosition() {
+    var r = state.game.round;
+    return clamp(r.startPosition + (r.correct - r.skipped), 0, BOARD_STEPS);
+  }
+
   function goToSummary() {
     var g = state.game;
-    var team = g.teams[g.round.teamIndex];
-    $("summary-team-name").textContent = team.name;
-    $("summary-correct-input").value = g.round.correct;
-    $("summary-skipped-input").value = g.round.skipped;
-    $("summary-start-pos").textContent = g.round.startPosition;
-
-    var endPos = clamp(g.round.startPosition + (g.round.correct - g.round.skipped), 0, g.winSteps);
-    team.position = endPos;
-    $("summary-end-pos").textContent = endPos;
-
+    g.teams[g.round.teamIndex].position = computeRoundEndPosition();
+    renderSummary();
     showScreen("summary");
     saveState();
   }
 
-  function updateSummaryFromInputs() {
+  function renderSummary() {
     var g = state.game;
-    var team = g.teams[g.round.teamIndex];
-    var correct = Math.max(0, parseInt($("summary-correct-input").value, 10) || 0);
-    var skipped = Math.max(0, parseInt($("summary-skipped-input").value, 10) || 0);
-    g.round.correct = correct;
-    g.round.skipped = skipped;
+    var r = g.round;
+    var team = g.teams[r.teamIndex];
+    $("summary-team-name").textContent = team.name;
+    $("summary-correct").textContent = r.correct;
+    $("summary-skipped").textContent = r.skipped;
+    $("summary-my-pos").textContent = team.position;
 
-    var endPos = clamp(g.round.startPosition + (correct - skipped), 0, g.winSteps);
-    team.position = endPos;
-    $("summary-end-pos").textContent = endPos;
-    saveState();
+    var standings = g.teams
+      .map(function (t, idx) {
+        return { team: t, idx: idx };
+      })
+      .sort(function (a, b) {
+        return b.team.position - a.team.position || a.idx - b.idx;
+      });
+    var list = $("summary-standings");
+    list.innerHTML = "";
+    standings.forEach(function (entry) {
+      var row = document.createElement("div");
+      row.className = "summary-standing-row" + (entry.idx === r.teamIndex ? " current" : "");
+
+      row.appendChild(planeIcon(entry.team.color));
+
+      var name = document.createElement("div");
+      name.className = "summary-standing-name";
+      name.textContent = entry.team.name;
+      row.appendChild(name);
+
+      var pos = document.createElement("div");
+      pos.className = "summary-standing-pos";
+      pos.dir = "ltr";
+      pos.textContent = entry.team.position + " / " + BOARD_STEPS;
+      row.appendChild(pos);
+
+      list.appendChild(row);
+    });
   }
 
   function onSummaryContinue() {
@@ -973,7 +977,7 @@
     var team = g.teams[g.round.teamIndex];
     g.round = null;
     saveState();
-    if (team.position >= g.winSteps) {
+    if (team.position >= BOARD_STEPS) {
       showVictory(g.teams.indexOf(team));
     } else {
       goToBoard();
@@ -996,6 +1000,7 @@
 
   function startNewGameFromVictory() {
     state.game = null;
+    displayedPositions = null;
     randomizeDefaultNames();
     renderSettings();
     showScreen("settings");
@@ -1024,23 +1029,14 @@
       case "summary":
         if (state.game.round) {
           renderBoard();
-          goToSummaryRestore();
-        } else {
-          goToBoard();
-        }
-        break;
-      case "bonus-summary":
-        if (state.game.bonusRound) {
-          renderBoard();
-          goToBonusSummary();
+          renderSummary();
+          showScreen("summary");
         } else {
           goToBoard();
         }
         break;
       case "cardgame":
-        if (state.game.bonusRound && state.game.currentCard) {
-          resumeBonusRound();
-        } else if (state.game.round && state.game.currentCard && state.game.round.timeLeft > 0) {
+        if (state.game.round && state.game.currentCard && state.game.round.timeLeft > 0) {
           resumeCardGame();
         } else {
           goToBoard();
@@ -1049,7 +1045,7 @@
       case "victory":
         if (state.game.teams && state.game.teams.length) {
           var winner = state.game.teams.filter(function (t) {
-            return t.position >= state.game.winSteps;
+            return t.position >= BOARD_STEPS;
           })[0];
           if (winner) {
             $("victory-team-name").textContent = winner.name;
@@ -1066,18 +1062,6 @@
     }
   }
 
-  function goToSummaryRestore() {
-    var g = state.game;
-    var team = g.teams[g.round.teamIndex];
-    $("summary-team-name").textContent = team.name;
-    $("summary-correct-input").value = g.round.correct;
-    $("summary-skipped-input").value = g.round.skipped;
-    $("summary-start-pos").textContent = g.round.startPosition;
-    var endPos = clamp(g.round.startPosition + (g.round.correct - g.round.skipped), 0, g.winSteps);
-    $("summary-end-pos").textContent = endPos;
-    showScreen("summary");
-  }
-
   function resumeCardGame() {
     renderCardGame();
     $("steal-btn").classList.add("hidden");
@@ -1086,11 +1070,6 @@
     showScreen("cardgame");
     clearInterval(timerIntervalId);
     timerIntervalId = setInterval(timerTick, 1000);
-  }
-
-  function resumeBonusRound() {
-    renderCardGame();
-    showScreen("cardgame");
   }
 
   // ===================== Event wiring =====================
@@ -1105,20 +1084,6 @@
       btn.addEventListener("click", function () {
         setTimerDuration(Number(btn.dataset.value));
       });
-    });
-
-    $("win-steps-input").addEventListener("input", function () {
-      state.settings.stepsManuallyEdited = true;
-      saveState();
-    });
-    $("win-steps-input").addEventListener("blur", function () {
-      setWinSteps(parseInt($("win-steps-input").value, 10));
-    });
-    $("steps-minus").addEventListener("click", function () {
-      setWinSteps((parseInt($("win-steps-input").value, 10) || 20) - 1);
-    });
-    $("steps-plus").addEventListener("click", function () {
-      setWinSteps((parseInt($("win-steps-input").value, 10) || 20) + 1);
     });
 
     $("start-game-btn").addEventListener("click", startNewGame);
@@ -1150,33 +1115,7 @@
     $("steal-modal-close-btn").addEventListener("click", function () {
       closeModal("modal-steal-pick");
     });
-    $("bonus-skip-btn").addEventListener("click", onBonusSkip);
-
-    $("summary-correct-input").addEventListener("input", updateSummaryFromInputs);
-    $("summary-skipped-input").addEventListener("input", updateSummaryFromInputs);
-    $("summary-correct-minus").addEventListener("click", function () {
-      var input = $("summary-correct-input");
-      input.value = Math.max(0, (parseInt(input.value, 10) || 0) - 1);
-      updateSummaryFromInputs();
-    });
-    $("summary-correct-plus").addEventListener("click", function () {
-      var input = $("summary-correct-input");
-      input.value = (parseInt(input.value, 10) || 0) + 1;
-      updateSummaryFromInputs();
-    });
-    $("summary-skipped-minus").addEventListener("click", function () {
-      var input = $("summary-skipped-input");
-      input.value = Math.max(0, (parseInt(input.value, 10) || 0) - 1);
-      updateSummaryFromInputs();
-    });
-    $("summary-skipped-plus").addEventListener("click", function () {
-      var input = $("summary-skipped-input");
-      input.value = (parseInt(input.value, 10) || 0) + 1;
-      updateSummaryFromInputs();
-    });
     $("summary-continue-btn").addEventListener("click", onSummaryContinue);
-
-    $("bonus-summary-continue-btn").addEventListener("click", onBonusSummaryContinue);
 
     $("new-game-btn").addEventListener("click", startNewGameFromVictory);
 
@@ -1185,6 +1124,16 @@
       openModal("modal-help");
     });
     $("help-close-btn").addEventListener("click", closeHelp);
+
+    $("contact-btn").addEventListener("click", function () {
+      openModal("modal-contact");
+    });
+    $("contact-close-btn").addEventListener("click", function () {
+      closeModal("modal-contact");
+    });
+    $("contact-close-x").addEventListener("click", function () {
+      closeModal("modal-contact");
+    });
 
     $("splash-continue-btn").addEventListener("click", leaveSplash);
   }
