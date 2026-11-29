@@ -69,20 +69,97 @@
   // עדכנו את הנתיבים כך שיתאימו למיקום קבצי ה-mp3 בפרויקט שלכם.
   var VOICE_SOUND_PATHS = {
     whoIsUp: "assets/sounds/מי עולה.mp3.mpeg",
-    briefingStart: "assets/sounds/תדריך מצטרפים.mp3.mpeg",
-    takeoffCountdown: "assets/sounds/רשאים להמריא בעוד 321.mp3.mpeg",
+    // בלחיצה על "ממריאים!"
+    briefingStart: "assets/sounds/שימו לב תדריך מתחיל עכשיו.mp3 (1).mpeg",
+    // אחרי בחירת הקבוצה (ידנית או אקראית) — מושמעים זה אחרי זה
+    roundIntro: "assets/sounds/audio_amplified.mp3.mpeg",
+    takeoffCountdown: "assets/sounds/converted_audio.mp3.mpeg",
   };
 
-  // תזמון (במילישניות מתחילת ההקלטה) של הרגעים בהם נשמעים "3", "2", "1"
-  // בהקלטת "רשאים להמריא בעוד... 3 2 1", כדי לסנכרן את התצוגה עם הקול.
-  var TAKEOFF_NUMBER_TIMINGS_MS = [2375, 3420, 3985];
-  var TAKEOFF_TOTAL_DURATION_MS = 4300;
+  // הסאונדים שמושמעים ברצף אחרי בחירת הקבוצה, לפני תחילת הסיבוב
+  var ROUND_START_SOUNDS = ["roundIntro", "takeoffCountdown"];
+  // אם קובץ לא מתנגן (חסר/פגום/חסום ע"י הדפדפן) — ממתינים כך וממשיכים הלאה
+  var SOUND_FALLBACK_MS = 2500;
+  // הסנכרון של הספירה על המסך עם ההקלטה converted_audio (נמדד מתוך ההקלטה עצמה):
+  // שלושה צפצופים קצרים — "3", "2", "1" — ואז צפצוף ארוך שבו מתחיל הסיבוב.
+  // השניות נמדדות מתחילת ההקלטה. אם מחליפים את ההקלטה — יש לעדכן את הזמנים.
+  var COUNTDOWN_MARKS_SEC = [
+    { at: 0.12, text: "3" },
+    { at: 1.12, text: "2" },
+    { at: 2.12, text: "1" },
+  ];
+  var COUNTDOWN_GO_SEC = 3.12;
+  var countdownSyncId = null;
 
-  var voiceSounds = {
-    whoIsUp: new Audio(VOICE_SOUND_PATHS.whoIsUp),
-    briefingStart: new Audio(VOICE_SOUND_PATHS.briefingStart),
-    takeoffCountdown: new Audio(VOICE_SOUND_PATHS.takeoffCountdown),
-  };
+  var voiceSounds = {};
+  Object.keys(VOICE_SOUND_PATHS).forEach(function (key) {
+    var audio = new Audio(VOICE_SOUND_PATHS[key]);
+    audio.preload = "auto";
+    voiceSounds[key] = audio;
+  });
+
+  var soundSequenceToken = 0;
+
+  // מנגן כמה סאונדים ברצף, ובסיום קורא ל-onDone. כל סאונד שנכשל מדולג.
+  // onClipStart(index, durationMs) נקרא בתחילת כל סאונד.
+  function playSoundSequence(keys, onClipStart, onDone) {
+    var token = ++soundSequenceToken;
+    var i = 0;
+
+    function next() {
+      if (token !== soundSequenceToken) return; // הרצף בוטל
+      if (i >= keys.length) {
+        onDone();
+        return;
+      }
+      var index = i++;
+      var audio = voiceSounds[keys[index]];
+      var advanced = false;
+      var fallbackId = null;
+      function advance() {
+        if (advanced) return;
+        advanced = true;
+        clearTimeout(fallbackId);
+        audio.onended = null;
+        audio.onerror = null;
+        next();
+      }
+      if (!audio || audio.error) {
+        advance();
+        return;
+      }
+      audio.onended = advance;
+      audio.onerror = advance;
+      try {
+        audio.pause();
+        audio.currentTime = 0;
+        var p = audio.play();
+        var started = function () {
+          var ms = isFinite(audio.duration) && audio.duration > 0 ? audio.duration * 1000 : SOUND_FALLBACK_MS;
+          if (onClipStart) onClipStart(index, ms);
+          // רשת ביטחון למקרה שאירוע הסיום לא מגיע
+          fallbackId = setTimeout(advance, ms + 1500);
+        };
+        if (p && typeof p.then === "function") {
+          p.then(started, function () {
+            // הדפדפן חסם/לא הצליח לנגן — ממשיכים אחרי המתנה קצרה
+            fallbackId = setTimeout(advance, SOUND_FALLBACK_MS);
+          });
+        } else {
+          started();
+        }
+      } catch (e) {
+        advance();
+      }
+    }
+
+    next();
+  }
+
+  function cancelSoundSequence() {
+    soundSequenceToken++;
+    ROUND_START_SOUNDS.forEach(stopVoiceSound);
+  }
 
   function playVoiceSound(key) {
     var audio = voiceSounds[key];
@@ -113,6 +190,8 @@
       clearTimeout(id);
     });
     countdownTimeoutIds = [];
+    clearInterval(countdownSyncId);
+    countdownSyncId = null;
   }
 
   // ===================== Utilities =====================
@@ -707,7 +786,7 @@
   function endGameNow() {
     clearInterval(timerIntervalId);
     clearCountdownTimeouts();
-    stopVoiceSound("takeoffCountdown");
+    cancelSoundSequence();
     timerIntervalId = null;
     state.game = null;
     displayedPositions = null;
@@ -736,25 +815,73 @@
     showScreen("countdown");
 
     clearCountdownTimeouts();
-    playVoiceSound("takeoffCountdown");
+    stopVoiceSound("briefingStart"); // שלא יתנגש עם סאונדי תחילת הסיבוב
 
-    // מציגים את המספרים 3, 2, 1 בדיוק ברגעים שבהם הם נשמעים בהקלטה.
-    TAKEOFF_NUMBER_TIMINGS_MS.forEach(function (delay, i) {
-      var number = TAKEOFF_NUMBER_TIMINGS_MS.length - i;
-      countdownTimeoutIds.push(
-        setTimeout(function () {
-          $("countdown-number").textContent = String(number);
-        }, delay)
-      );
-    });
+    // אחרי בחירת הקבוצה מנגנים את audio_amplified, ומיד אחריו את converted_audio
+    // שבו נשמעת הספירה לאחור — והמספרים 3, 2, 1 מוצגים על המסך בדיוק יחד עם הצפצופים.
+    playSoundSequence(["roundIntro"], null, runSyncedCountdown);
+  }
 
-    // בסיום ההקלטה עוברים למשחק.
-    countdownTimeoutIds.push(
-      setTimeout(function () {
-        countdownTimeoutIds = [];
+  // מציג את 3, 2, 1 לפי זמן הניגון האמיתי של ההקלטה (audio.currentTime),
+  // כך שהתצוגה נשארת מסונכרנת גם אם הניגון מתחיל באיחור קל.
+  // אם ההקלטה לא מתנגנת, הספירה ממשיכה לפי השעון באותם זמנים.
+  function runSyncedCountdown() {
+    clearCountdownTimeouts();
+    var token = ++soundSequenceToken;
+    var audio = voiceSounds.takeoffCountdown;
+    var shown = -1;
+    var calledAt = Date.now();
+    var startedAt = null; // מתי ההקלטה באמת התחילה להתנגן
+    var audioState = "pending"; // pending → playing / failed
+    var MAX_WAIT_FOR_AUDIO_SEC = 1.5;
+
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+      var p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(
+          function () {
+            audioState = "playing";
+            startedAt = Date.now();
+          },
+          function () {
+            audioState = "failed";
+          }
+        );
+      } else {
+        audioState = "playing";
+        startedAt = Date.now();
+      }
+    } catch (e) {
+      audioState = "failed";
+    }
+
+    countdownSyncId = setInterval(function () {
+      if (token !== soundSequenceToken) {
+        clearCountdownTimeouts();
+        return;
+      }
+      var sinceCall = (Date.now() - calledAt) / 1000;
+      var t;
+      if (audioState === "playing" && !audio.error) {
+        // לפי מיקום הניגון בפועל; רשת ביטחון לפי השעון אם הניגון נתקע
+        t = Math.max(audio.currentTime, (Date.now() - startedAt) / 1000 - 0.4);
+      } else if (audioState === "pending" && sinceCall < MAX_WAIT_FOR_AUDIO_SEC) {
+        return; // ממתינים שההקלטה תתחיל, כדי שהמספר לא יופיע לפני הצפצוף
+      } else {
+        // ההקלטה לא מתנגנת — ממשיכים לפי השעון באותם זמנים
+        t = sinceCall - (audioState === "pending" ? MAX_WAIT_FOR_AUDIO_SEC : 0);
+      }
+      while (shown + 1 < COUNTDOWN_MARKS_SEC.length && t >= COUNTDOWN_MARKS_SEC[shown + 1].at) {
+        shown++;
+        $("countdown-number").textContent = COUNTDOWN_MARKS_SEC[shown].text;
+      }
+      if (t >= COUNTDOWN_GO_SEC) {
+        clearCountdownTimeouts();
         startCardGame();
-      }, TAKEOFF_TOTAL_DURATION_MS)
-    );
+      }
+    }, 15);
   }
 
   function startCardGame() {
